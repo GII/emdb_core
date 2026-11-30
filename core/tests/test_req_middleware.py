@@ -46,6 +46,8 @@ from cognitive_node_interfaces.msg import Activation
 from cognitive_node_interfaces.srv import AddPoints, DuplicateNode, GetInformation, SendSpace
 from conftest import RosGraph
 from core.container import Container
+from core.execution_node import EXECUTION_NODE_READY_TOPIC, EXECUTION_NODE_SERVICES
+from std_msgs.msg import String
 from core_interfaces.srv import (
     CreateNode,
     DeleteExecutionNode,
@@ -486,9 +488,20 @@ def test_execution_node_hosts_nodes_with_the_python_executors(system, tmp_path, 
         f"execution_node.create_execution_node({ex}, {threads})"
     )
     log_path = tmp_path / "execution_node.log"
+    # Same handshake as the Commander (CommanderNode.add_execution_node): the clients of every service exist
+    # before the execution node starts, and the node is used only after it announces in the ready topic that
+    # it has discovered them. Otherwise its first response may be lost (it answers before discovering the
+    # response reader of the client) and the call never returns.
+    graph = system.graph
+    for service, srv_type in EXECUTION_NODE_SERVICES.items():
+        service_name = f"execution_node_{ex}/{service}"
+        graph._clients[(srv_type, service_name)] = graph.client_node.create_client(srv_type, service_name)
+    announced = graph.subscribe(String, EXECUTION_NODE_READY_TOPIC)
     with open(log_path, "a") as log:
         process = spawn([sys.executable, "-c", code], log, tmp_path)
     try:
+        graph.wait_for(lambda: any(msg.data == str(ex) for msg in announced), START_TIMEOUT,
+                       message=f"execution node {ex} to announce that it is ready")
         name = unique("python_executor")
         response = system.call(
             CreateNode, f"execution_node_{ex}/create", timeout=START_TIMEOUT, name=name, class_name=PURPOSE,
